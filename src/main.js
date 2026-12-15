@@ -128,10 +128,10 @@ async function loadPack(name) {
     document.getElementById('backBtn').addEventListener('click', () => { location.hash = ''; });
   }
 }
-function setPortfolioState(active) {
-  window.__portfolioActive = active;
+function setPackState(pack) {
+  window.__activePack = pack;
   window.dispatchEvent(new CustomEvent('pack-view-change', {
-    detail: { portfolio: active }
+    detail: { pack }
   }));
 }
 
@@ -139,10 +139,10 @@ function route() {
   const match = location.hash.match(/^#\/pack\/(.+)$/);
   if (match) {
     const name = decodeURIComponent(match[1]);
-    setPortfolioState(name.toLowerCase() === 'cv');
+    setPackState(name);
     loadPack(name);
   } else {
-    setPortfolioState(false);
+    setPackState(null);
     renderProjectsView();
   }
 }
