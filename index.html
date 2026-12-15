@@ -57,10 +57,17 @@
 		return await res.text();
 	}
 	async function init() {
-		const [vertexShader, fragmentShader] = await Promise.all([
+		const [vertexShader, fragmentShader, backgroundReactions] = await Promise.all([
 			loadShader("./shaders/bg.vert"),
-			loadShader("./shaders/bg.frag")
+			loadShader("./shaders/bg.frag"),
+			fetch("./packs/background-reactions.json").then(res => {
+				if (!res.ok) throw new Error(`Could not load background reactions: HTTP ${res.status}`);
+				return res.json();
+			})
 		]);
+		if (!backgroundReactions || typeof backgroundReactions !== "object" || Array.isArray(backgroundReactions)) {
+			throw new Error("Background reactions must be a pack-to-uniforms object");
+		}
 		const scene = new THREE.Scene();
 		const camera = new THREE.OrthographicCamera(-1,1,1,-1,0,1);
 		const renderer = new THREE.WebGLRenderer({
@@ -72,13 +79,64 @@
 			uTime: { value: 0 },
 			uResolution: { value: new THREE.Vector2(innerWidth, innerHeight) },
 			uMouse: { value: new THREE.Vector2(0.5, 0.5) },
-			uTransition: { value: window.__portfolioActive ? 1 : 0 }
+			uTransition: { value: 0 }
 		};
 
-		let targetTransition = window.__portfolioActive ? 1 : 0;
+		const reactionTargets = new Map();
+		const reactionDefaults = new Map();
+		const reactionsByPack = new Map();
+		for (const [pack, definitions] of Object.entries(backgroundReactions)) {
+			if (!definitions || typeof definitions !== "object" || Array.isArray(definitions)) {
+				throw new Error(`Background reaction for "${pack}" must be an object`);
+			}
+			const packKey = pack.toLowerCase();
+			if (reactionsByPack.has(packKey)) {
+				throw new Error(`Duplicate background reaction for pack "${pack}"`);
+			}
+			const converted = new Map();
+			for (const [name, definition] of Object.entries(definitions)) {
+				const uniform = uniforms[name];
+				if (!uniform) throw new Error(`Background reaction references unknown uniform "${name}"`);
+				const value = uniform.value;
+				let target;
+				if (typeof value === "number" && typeof definition === "number") {
+					target = definition;
+				} else if (
+					(value && value.isVector2 && Array.isArray(definition) && definition.length === 2) ||
+					(value && value.isVector3 && Array.isArray(definition) && definition.length === 3) ||
+					(value && value.isVector4 && Array.isArray(definition) && definition.length === 4)
+				) {
+					if (!definition.every(Number.isFinite)) {
+						throw new Error(`Background reaction for "${name}" must contain finite numbers`);
+					}
+					target = new value.constructor(...definition);
+				} else {
+					throw new Error(`Background reaction for "${name}" must match its uniform type`);
+				}
+				if (!reactionDefaults.has(name)) {
+					reactionDefaults.set(name, value.clone ? value.clone() : value);
+				}
+				converted.set(name, target);
+			}
+			reactionsByPack.set(packKey, converted);
+		}
+
+		function setPackReaction(pack) {
+			for (const [name, value] of reactionDefaults) {
+				reactionTargets.set(name, value.clone ? value.clone() : value);
+			}
+			const reaction = reactionsByPack.get((pack || "").toLowerCase());
+			if (reaction) {
+				for (const [name, value] of reaction) {
+					reactionTargets.set(name, value.clone ? value.clone() : value);
+				}
+			}
+		}
+
 		window.addEventListener('pack-view-change', (e) => {
-			targetTransition = e.detail.portfolio ? 1 : 0;
+			setPackReaction(e.detail.pack);
 		});
+		setPackReaction(window.__activePack);
 		
 		const material = new THREE.ShaderMaterial({
 			uniforms,
@@ -105,7 +163,14 @@
 		let lastTime = performance.now();
 		function animate(time) {
 			uniforms.uTime.value = time * 0.001;
-			uniforms.uTransition.value += (targetTransition - uniforms.uTransition.value) * 0.03; // eased, ~1-2s to settle
+			for (const [name, target] of reactionTargets) {
+				const value = uniforms[name].value;
+				if (typeof value === "number") {
+					uniforms[name].value += (target - value) * 0.03;
+				} else {
+					value.lerp(target, 0.03);
+				}
+			}
 			renderer.render(scene, camera);
 			requestAnimationFrame(animate);
 		}
